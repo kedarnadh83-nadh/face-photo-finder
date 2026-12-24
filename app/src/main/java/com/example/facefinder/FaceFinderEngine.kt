@@ -3,132 +3,251 @@ package com.example.facefinder
 import android.content.ContentUris
 import android.content.Context
 import android.graphics.Bitmap
-import android.graphics.ImageDecoder
-import android.graphics.Rect
+import android.graphics.BitmapFactory
+import android.graphics.Matrix
+import android.media.ExifInterface
 import android.net.Uri
-import android.os.Build
 import android.provider.MediaStore
+import com.google.android.gms.tasks.Tasks
 import com.google.mlkit.vision.common.InputImage
+import com.google.mlkit.vision.face.Face
 import com.google.mlkit.vision.face.FaceDetection
 import com.google.mlkit.vision.face.FaceDetectorOptions
-import org.tensorflow.lite.Interpreter
+import java.io.FileInputStream
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
-import kotlin.coroutines.resume
-import kotlin.coroutines.suspendCoroutine
+import java.nio.MappedByteBuffer
+import java.nio.channels.FileChannel
+import kotlin.math.max
+import kotlin.math.min
 import kotlin.math.sqrt
+import org.tensorflow.lite.Interpreter
 
 class FaceFinderEngine(private val context: Context) {
 
-    private val detector = FaceDetection.getClient(
-        FaceDetectorOptions.Builder()
-            .setPerformanceMode(FaceDetectorOptions.PERFORMANCE_MODE_FAST)
-            .setMinFaceSize(0.08f)
-            .build()
-    )
+    private val inputSize = 112
+    private val embeddingSize = 192
+    private val cropPaddingRatio = 0.18f
 
     private val interpreter: Interpreter by lazy {
-        val bytes = context.assets.open("mobilefacenet.tflite").readBytes()
-        val buffer = ByteBuffer.allocateDirect(bytes.size).order(ByteOrder.nativeOrder())
-        buffer.put(bytes)
-        buffer.rewind()
-        Interpreter(buffer)
+        Interpreter(loadModelFile("mobilefacenet.tflite"))
     }
 
-    suspend fun createReferenceEmbedding(selfie: Bitmap): FloatArray? {
-        val faces = detectFaces(selfie)
-        val mainFace = faces.maxByOrNull { it.width() * it.height() } ?: return null
-        return embedFace(cropFace(selfie, mainFace))
+    private val detector by lazy {
+        val options = FaceDetectorOptions.Builder()
+            .setPerformanceMode(FaceDetectorOptions.PERFORMANCE_MODE_ACCURATE)
+            .setMinFaceSize(0.06f)
+            .build()
+        FaceDetection.getClient(options)
     }
 
-    suspend fun findMatchingPhotos(
+    private fun loadModelFile(assetName: String): MappedByteBuffer {
+        context.assets.openFd(assetName).use { fd ->
+            FileInputStream(fd.fileDescriptor).use { stream ->
+                return stream.channel.map(
+                    FileChannel.MapMode.READ_ONLY,
+                    fd.startOffset,
+                    fd.declaredLength
+                )
+            }
+        }
+    }
+    fun createReferenceEmbedding(selfie: Bitmap): FloatArray? {
+        val normalizedSelfie = scaleDownIfNeeded(selfie, maxSide = 1024)
+        val faces = detectFaces(normalizedSelfie)
+        val largestFace = faces.maxByOrNull { it.boundingBox.width() * it.boundingBox.height() }
+            ?: return null
+
+        val crop = cropFaceWithPadding(normalizedSelfie, largestFace) ?: return null
+        val originalVec = runMobileFaceNet(crop)
+
+        val flipMatrix = Matrix().apply { preScale(-1f, 1f) }
+        val mirroredCrop = Bitmap.createBitmap(crop, 0, 0, crop.width, crop.height, flipMatrix, true)
+        val mirroredVec = runMobileFaceNet(mirroredCrop)
+
+        if (mirroredCrop !== crop) {
+            mirroredCrop.recycle()
+        }
+        if (crop !== normalizedSelfie) {
+            crop.recycle()
+        }
+
+        val combined = FloatArray(embeddingSize) { i ->
+            (originalVec[i] + mirroredVec[i]) * 0.5f
+        }
+        return l2Normalize(combined)
+    }
+
+    fun findMatchingPhotos(
         reference: FloatArray,
-        threshold: Float = 0.62f,
+        threshold: Float = 0.50f,
         onMatch: (Uri) -> Unit
     ) {
-        val uris = queryAllAccessibleImages()
-        for (uri in uris) {
-            val bitmap = loadScaledBitmap(uri) ?: continue
-            val faces = detectFaces(bitmap)
-            val matched = faces.any { box ->
-                val emb = embedFace(cropFace(bitmap, box))
-                cosineSimilarity(reference, emb) >= threshold
+        val projection = arrayOf(MediaStore.Images.Media._ID)
+        val sortOrder = "${MediaStore.Images.Media.DATE_ADDED} DESC"
+
+        context.contentResolver.query(
+            MediaStore.Images.Media.EXTERNAL_CONTENT_URI,
+            projection,
+            null,
+            null,
+            sortOrder
+        )?.use { cursor ->
+            val idCol = cursor.getColumnIndexOrThrow(MediaStore.Images.Media._ID)
+            while (cursor.moveToNext()) {
+                val id = cursor.getLong(idCol)
+                val uri = ContentUris.withAppendedId(
+                    MediaStore.Images.Media.EXTERNAL_CONTENT_URI,
+                    id
+                )
+
+                val bitmap = decodeOrientedBitmap(uri, maxSide = 1280) ?: continue
+                try {
+                    val faces = detectFaces(bitmap)
+                    if (faces.isEmpty()) continue
+
+                    var bestScore = -1f
+                    for (face in faces) {
+                        val crop = cropFaceWithPadding(bitmap, face) ?: continue
+                        val candidateVec = runMobileFaceNet(crop)
+                        if (crop !== bitmap) {
+                            crop.recycle()
+                        }
+                        val score = cosineSimilarity(reference, candidateVec)
+                        if (score > bestScore) {
+                            bestScore = score
+                        }
+                    }
+
+                    if (bestScore >= threshold) {
+                        onMatch(uri)
+                    }
+                } finally {
+                    bitmap.recycle()
+                }
             }
-            if (matched) onMatch(uri)
         }
     }
-
-    private suspend fun detectFaces(bitmap: Bitmap): List<Rect> =
-        suspendCoroutine { cont ->
-            detector.process(InputImage.fromBitmap(bitmap, 0))
-                .addOnSuccessListener { list -> cont.resume(list.map { it.boundingBox }) }
-                .addOnFailureListener { cont.resume(emptyList()) }
-        }
-
-    private fun cropFace(src: Bitmap, box: Rect): Bitmap {
-        val left = box.left.coerceIn(0, src.width - 1)
-        val top = box.top.coerceIn(0, src.height - 1)
-        val width = box.width().coerceIn(1, src.width - left)
-        val height = box.height().coerceIn(1, src.height - top)
-        val face = Bitmap.createBitmap(src, left, top, width, height)
-        return Bitmap.createScaledBitmap(face, 112, 112, true)
+    private fun detectFaces(bitmap: Bitmap): List<Face> {
+        return runCatching {
+            Tasks.await(detector.process(InputImage.fromBitmap(bitmap, 0)))
+        }.getOrDefault(emptyList())
     }
 
-    private fun embedFace(face112: Bitmap): FloatArray {
-        val input = ByteBuffer.allocateDirect(4 * 112 * 112 * 3).order(ByteOrder.nativeOrder())
-        val pixels = IntArray(112 * 112)
-        face112.getPixels(pixels, 0, 112, 0, 0, 112, 112)
-        for (p in pixels) {
-            input.putFloat((((p shr 16) and 0xFF) - 127.5f) / 128f)
-            input.putFloat((((p shr 8) and 0xFF) - 127.5f) / 128f)
-            input.putFloat(((p and 0xFF) - 127.5f) / 128f)
+    private fun cropFaceWithPadding(source: Bitmap, face: Face): Bitmap? {
+        val box = face.boundingBox
+        if (box.width() <= 0 || box.height() <= 0) return null
+
+        val padX = (box.width() * cropPaddingRatio).toInt()
+        val padY = (box.height() * cropPaddingRatio).toInt()
+
+        val left = max(0, box.left - padX)
+        val top = max(0, box.top - padY)
+        val right = min(source.width, box.right + padX)
+        val bottom = min(source.height, box.bottom + padY)
+
+        val width = right - left
+        val height = bottom - top
+        if (width < 16 || height < 16) return null
+
+        val rawCrop = Bitmap.createBitmap(source, left, top, width, height)
+        val scaled = Bitmap.createScaledBitmap(rawCrop, inputSize, inputSize, true)
+        if (scaled !== rawCrop) {
+            rawCrop.recycle()
         }
-        val output = Array(1) { FloatArray(192) }
-        interpreter.run(input, output)
+        return scaled
+    }
+
+    private fun runMobileFaceNet(faceBitmap: Bitmap): FloatArray {
+        val inputBuffer = ByteBuffer.allocateDirect(4 * inputSize * inputSize * 3).apply {
+            order(ByteOrder.nativeOrder())
+        }
+        val pixels = IntArray(inputSize * inputSize)
+        faceBitmap.getPixels(pixels, 0, inputSize, 0, 0, inputSize, inputSize)
+
+        for (pixel in pixels) {
+            val r = ((pixel shr 16) and 0xFF)
+            val g = ((pixel shr 8) and 0xFF)
+            val b = (pixel and 0xFF)
+            inputBuffer.putFloat((r - 127.5f) / 128f)
+            inputBuffer.putFloat((g - 127.5f) / 128f)
+            inputBuffer.putFloat((b - 127.5f) / 128f)
+        }
+        inputBuffer.rewind()
+
+        val output = Array(1) { FloatArray(embeddingSize) }
+        interpreter.run(inputBuffer, output)
         return l2Normalize(output[0])
     }
+    private fun decodeOrientedBitmap(uri: Uri, maxSide: Int): Bitmap? {
+        return runCatching {
+            val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            context.contentResolver.openInputStream(uri)?.use {
+                BitmapFactory.decodeStream(it, null, bounds)
+            }
+            if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
 
-    private fun l2Normalize(v: FloatArray): FloatArray {
-        val norm = sqrt(v.sumOf { (it * it).toDouble() }).toFloat().coerceAtLeast(1e-6f)
-        return FloatArray(v.size) { v[it] / norm }
+            var sampleSize = 1
+            while (max(bounds.outWidth, bounds.outHeight) / sampleSize > maxSide * 2) {
+                sampleSize *= 2
+            }
+
+            val decodeOpts = BitmapFactory.Options().apply { inSampleSize = sampleSize }
+            val decoded = context.contentResolver.openInputStream(uri)?.use {
+                BitmapFactory.decodeStream(it, null, decodeOpts)
+            } ?: return null
+
+            val orientation = context.contentResolver.openInputStream(uri)?.use {
+                ExifInterface(it).getAttributeInt(
+                    ExifInterface.TAG_ORIENTATION,
+                    ExifInterface.ORIENTATION_NORMAL
+                )
+            } ?: ExifInterface.ORIENTATION_NORMAL
+
+            val degrees = when (orientation) {
+                ExifInterface.ORIENTATION_ROTATE_90 -> 90f
+                ExifInterface.ORIENTATION_ROTATE_180 -> 180f
+                ExifInterface.ORIENTATION_ROTATE_270 -> 270f
+                else -> 0f
+            }
+
+            val rotated = if (degrees != 0f) {
+                val matrix = Matrix().apply { postRotate(degrees) }
+                Bitmap.createBitmap(decoded, 0, 0, decoded.width, decoded.height, matrix, true)
+                    .also { if (it !== decoded) decoded.recycle() }
+            } else {
+                decoded
+            }
+
+            scaleDownIfNeeded(rotated, maxSide).also {
+                if (it !== rotated) rotated.recycle()
+            }
+        }.getOrNull()
+    }
+
+    private fun scaleDownIfNeeded(bitmap: Bitmap, maxSide: Int): Bitmap {
+        val largest = max(bitmap.width, bitmap.height)
+        if (largest <= maxSide) return bitmap
+        val ratio = maxSide.toFloat() / largest.toFloat()
+        val w = max(1, (bitmap.width * ratio).toInt())
+        val h = max(1, (bitmap.height * ratio).toInt())
+        return Bitmap.createScaledBitmap(bitmap, w, h, true)
+    }
+
+    private fun l2Normalize(vector: FloatArray): FloatArray {
+        var sumSq = 0f
+        for (v in vector) {
+            sumSq += v * v
+        }
+        val norm = sqrt(sumSq).coerceAtLeast(1e-6f)
+        return FloatArray(vector.size) { i -> vector[i] / norm }
     }
 
     private fun cosineSimilarity(a: FloatArray, b: FloatArray): Float {
         var dot = 0f
-        for (i in a.indices) dot += a[i] * b[i]
+        for (i in a.indices) {
+            dot += a[i] * b[i]
+        }
         return dot
     }
-
-    private fun queryAllAccessibleImages(): List<Uri> {
-        val result = mutableListOf<Uri>()
-        val collection = MediaStore.Images.Media.EXTERNAL_CONTENT_URI
-        val projection = arrayOf(MediaStore.Images.Media._ID)
-        context.contentResolver.query(
-            collection,
-            projection,
-            null,
-            null,
-            "${MediaStore.Images.Media.DATE_ADDED} DESC"
-        )?.use { cursor ->
-            val idCol = cursor.getColumnIndexOrThrow(MediaStore.Images.Media._ID)
-            while (cursor.moveToNext()) {
-                result += ContentUris.withAppendedId(collection, cursor.getLong(idCol))
-            }
-        }
-        return result
-    }
-
-    private fun loadScaledBitmap(uri: Uri): Bitmap? = runCatching {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
-            val source = ImageDecoder.createSource(context.contentResolver, uri)
-            ImageDecoder.decodeBitmap(source) { decoder, info, _ ->
-                decoder.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
-                val maxSide = maxOf(info.size.width, info.size.height)
-                if (maxSide > 1024) decoder.setTargetSampleSize(maxSide / 1024)
-            }
-        } else {
-            @Suppress("DEPRECATION")
-            MediaStore.Images.Media.getBitmap(context.contentResolver, uri)
-        }
-    }.getOrNull()
 }
