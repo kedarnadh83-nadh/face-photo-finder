@@ -1,9 +1,9 @@
-
 package com.example.facefinder
 
 import android.Manifest
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.graphics.Bitmap
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
@@ -11,19 +11,22 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
@@ -32,17 +35,15 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.Card
-import androidx.compose.material3.CardDefaults
-import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.FilterChip
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
@@ -55,6 +56,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
@@ -66,39 +68,29 @@ import coil.compose.AsyncImage
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+private val PorcelainCanvas = Color(0xFFF7F6F2)
+private val SagePaper = Color(0xFFEBF0EA)
+private val SoftCard = Color(0xFFFFFFFF)
+private val ForestInk = Color(0xFF1E2B24)
+private val MossMuted = Color(0xFF526359)
+private val HairlineSage = Color(0xFFD5DDD4)
+private val BurnishedCopper = Color(0xFFB5653B)
 
-private val FolioBackground = Color(0xFFFAF8F4)
-private val FolioWhite = Color(0xFFFFFFFF)
-private val FolioInk = Color(0xFF211F1C)
-private val FolioMuted = Color(0xFF817A71)
-private val FolioLine = Color(0xFFEAE5DC)
-private val FolioAccent = Color(0xFFB85D3B)
-private val FolioAccentSoft = Color(0xFFF7EAE4)
-private val FolioGreen = Color(0xFF34745B)
-private val FolioGreenSoft = Color(0xFFE8F2EC)
+private val BotanicalLightColors = lightColorScheme(
+    primary = BurnishedCopper,
+    onPrimary = Color.White,
+    background = PorcelainCanvas,
+    onBackground = ForestInk,
+    surface = SagePaper,
+    onSurface = ForestInk,
+    outline = HairlineSage
+)
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-
-        window.statusBarColor = android.graphics.Color.rgb(250, 248, 244)
-        window.navigationBarColor = android.graphics.Color.rgb(250, 248, 244)
-
-        @Suppress("DEPRECATION")
-        window.decorView.systemUiVisibility =
-            android.view.View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR or
-            android.view.View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR
-
         setContent {
-            MaterialTheme(
-                colorScheme = lightColorScheme(
-                    primary = FolioAccent,
-                    onPrimary = Color.White,
-                    background = FolioBackground,
-                    surface = FolioWhite,
-                    onSurface = FolioInk
-                )
-            ) {
+            MaterialTheme(colorScheme = BotanicalLightColors) {
                 FaceFolioScreen()
             }
         }
@@ -106,469 +98,385 @@ class MainActivity : ComponentActivity() {
 }
 
 @Composable
-fun FaceFolioScreen() {
+private fun FaceFolioScreen() {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
+    val engine = remember { FaceFinderEngine(context.applicationContext) }
 
-    val engine = remember { FaceFinderEngine(context) }
+    val requiredPermission = remember {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            Manifest.permission.READ_MEDIA_IMAGES
+        } else {
+            Manifest.permission.READ_EXTERNAL_STORAGE
+        }
+    }
 
-    var referenceBitmap by remember { mutableStateOf<android.graphics.Bitmap?>(null) }
-    var selectedImage by remember { mutableStateOf<Uri?>(null) }
+    var hasPermission by remember {
+        mutableStateOf(
+            ContextCompat.checkSelfPermission(context, requiredPermission) ==
+                PackageManager.PERMISSION_GRANTED
+        )
+    }
     var isScanning by remember { mutableStateOf(false) }
-    var scanFinished by remember { mutableStateOf(false) }
-    var errorMessage by remember { mutableStateOf<String?>(null) }
-    var threshold by remember { mutableStateOf(0.62f) }
+    var statusText by remember {
+        mutableStateOf("Capture a quick selfie to search your local archive.")
+    }
+    var selectedUri by remember { mutableStateOf<Uri?>(null) }
+    val matchedUris = remember { mutableStateListOf<Uri>() }
+    val permissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        hasPermission = granted
+        if (!granted) {
+            statusText = "Photo access is needed to scan your device folders."
+        }
+    }
 
-    val matches = remember { mutableStateListOf<Uri>() }
+    LaunchedEffect(Unit) {
+        if (!hasPermission) {
+            permissionLauncher.launch(requiredPermission)
+        }
+    }
 
-    fun startScan() {
-        val bitmap = referenceBitmap ?: return
+    val selfieLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.TakePicturePreview()
+    ) { bitmap: Bitmap? ->
+        if (bitmap == null) {
+            statusText = "Selfie canceled. Ready whenever you are."
+            return@rememberLauncherForActivityResult
+        }
+        if (!hasPermission) {
+            permissionLauncher.launch(requiredPermission)
+            return@rememberLauncherForActivityResult
+        }
 
-        matches.clear()
-        errorMessage = null
-        scanFinished = false
+        matchedUris.clear()
         isScanning = true
+        statusText = "Reading face features offline..."
 
         scope.launch {
-            try {
-                val reference = withContext(Dispatchers.Default) {
-                    engine.createReferenceEmbedding(bitmap)
-                }
-
-                if (reference == null) {
-                    errorMessage = "No clear face was detected. Try another photo."
-                    isScanning = false
-                    return@launch
-                }
-
-                val found = withContext(Dispatchers.IO) {
-                    val result = mutableListOf<Uri>()
-                    engine.findMatchingPhotos(reference, threshold) { uri ->
-                        result.add(uri)
-                    }
-                    result
-                }
-
-                matches.addAll(found)
-                scanFinished = true
-
-                if (found.isEmpty()) {
-                    errorMessage = "No matching photos found. Try another reference photo or a broader match setting."
-                }
-            } catch (e: Exception) {
-                errorMessage = e.localizedMessage ?: "Something went wrong while searching."
-            } finally {
+            val reference = withContext(Dispatchers.Default) {
+                engine.createReferenceEmbedding(bitmap)
+            }
+            if (reference == null) {
                 isScanning = false
+                statusText = "No clear face found in the selfie. Try brighter light."
+                return@launch
+            }
+
+            statusText = "Scanning device archive in place..."
+            withContext(Dispatchers.Default) {
+                engine.findMatchingPhotos(reference = reference) { uri ->
+                    scope.launch(Dispatchers.Main) {
+                        if (!matchedUris.contains(uri)) {
+                            matchedUris.add(uri)
+                        }
+                    }
+                }
+            }
+
+            isScanning = false
+            statusText = if (matchedUris.isEmpty()) {
+                "Scan complete. No matching photos found."
+            } else {
+                "Scan complete. ${matchedUris.size} archive match(es) found."
             }
         }
     }
-
-    val cameraLauncher = rememberLauncherForActivityResult(
-        ActivityResultContracts.TakePicturePreview()
-    ) { bitmap ->
-        if (bitmap != null) {
-            referenceBitmap = bitmap
-            matches.clear()
-            scanFinished = false
-            errorMessage = null
+    Scaffold(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(PorcelainCanvas),
+        containerColor = PorcelainCanvas,
+        bottomBar = {
+            Surface(
+                color = PorcelainCanvas,
+                tonalElevation = 0.dp,
+                shadowElevation = 6.dp
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .navigationBarsPadding()
+                        .padding(horizontal = 20.dp, vertical = 14.dp)
+                ) {
+                    Button(
+                        onClick = {
+                            if (!hasPermission) {
+                                permissionLauncher.launch(requiredPermission)
+                            } else {
+                                selfieLauncher.launch(null)
+                            }
+                        },
+                        enabled = !isScanning,
+                        shape = RoundedCornerShape(16.dp),
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = BurnishedCopper,
+                            contentColor = Color.White,
+                            disabledContainerColor = HairlineSage,
+                            disabledContentColor = MossMuted
+                        ),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(54.dp)
+                    ) {
+                        Text(
+                            text = when {
+                                isScanning -> "Scanning Archive..."
+                                !hasPermission -> "Grant Photo Access"
+                                else -> "Capture Selfie & Find Photos"
+                            },
+                            fontSize = 15.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            letterSpacing = 0.3.sp
+                        )
+                    }
+                }
+            }
         }
-    }
-
-    val cameraPermissionLauncher = rememberLauncherForActivityResult(
-        ActivityResultContracts.RequestPermission()
-    ) { granted ->
-        if (granted) {
-            cameraLauncher.launch(null)
-        } else {
-            errorMessage = "Camera permission is needed to take a reference photo."
-        }
-    }
-
-    val imagePermission = if (Build.VERSION.SDK_INT >= 33) {
-        Manifest.permission.READ_MEDIA_IMAGES
-    } else {
-        Manifest.permission.READ_EXTERNAL_STORAGE
-    }
-
-    val imagePermissionLauncher = rememberLauncherForActivityResult(
-        ActivityResultContracts.RequestPermission()
-    ) { granted ->
-        if (granted) {
-            startScan()
-        } else {
-            errorMessage = "Photo access is needed to search your gallery."
-        }
-    }
-
-    Surface(
-        modifier = Modifier.fillMaxSize(),
-        color = FolioBackground
-    ) {
+    ) { innerPadding ->
         Column(
             modifier = Modifier
                 .fillMaxSize()
+                .statusBarsPadding()
+                .padding(innerPadding)
                 .padding(horizontal = 20.dp)
         ) {
-            Spacer(modifier = Modifier.height(18.dp))
-
-            Header()
-
-            Spacer(modifier = Modifier.height(26.dp))
-
-            Text(
-                text = "Your photos,\nrediscovered.",
-                fontSize = 34.sp,
-                lineHeight = 39.sp,
-                fontWeight = FontWeight.Bold,
-                color = FolioInk
-            )
-
-            Spacer(modifier = Modifier.height(9.dp))
-
-            Text(
-                text = "Find pictures of a person across your gallery using face matching.",
-                fontSize = 14.sp,
-                lineHeight = 21.sp,
-                color = FolioMuted
-            )
-
-            Spacer(modifier = Modifier.height(23.dp))
-
-            ReferenceCard(
-                bitmap = referenceBitmap,
-                onCameraClick = {
-                    val permission = Manifest.permission.CAMERA
-                    val granted = ContextCompat.checkSelfPermission(
-                        context,
-                        permission
-                    ) == PackageManager.PERMISSION_GRANTED
-
-                    if (granted) {
-                        cameraLauncher.launch(null)
-                    } else {
-                        cameraPermissionLauncher.launch(permission)
-                    }
-                },
-                onClear = {
-                    referenceBitmap = null
-                    matches.clear()
-                    scanFinished = false
-                    errorMessage = null
-                }
-            )
-
-            Spacer(modifier = Modifier.height(19.dp))
-
-            Text(
-                text = "MATCH ACCURACY",
-                fontSize = 11.sp,
-                fontWeight = FontWeight.Bold,
-                letterSpacing = 1.2.sp,
-                color = FolioMuted
-            )
-
-            Spacer(modifier = Modifier.height(10.dp))
+            Spacer(modifier = Modifier.height(14.dp))
 
             Row(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
             ) {
-                AccuracyChip(
-                    label = "Broad",
-                    selected = threshold == 0.56f,
-                    onClick = { threshold = 0.56f }
-                )
-                AccuracyChip(
-                    label = "Balanced",
-                    selected = threshold == 0.62f,
-                    onClick = { threshold = 0.62f }
-                )
-                AccuracyChip(
-                    label = "Strict",
-                    selected = threshold == 0.68f,
-                    onClick = { threshold = 0.68f }
-                )
-            }
-
-            Spacer(modifier = Modifier.height(18.dp))
-
-            Button(
-                onClick = {
-                    if (referenceBitmap == null) {
-                        errorMessage = "Take a reference photo first."
-                    } else {
-                        val granted = ContextCompat.checkSelfPermission(
-                            context,
-                            imagePermission
-                        ) == PackageManager.PERMISSION_GRANTED
-
-                        if (granted) {
-                            startScan()
-                        } else {
-                            imagePermissionLauncher.launch(imagePermission)
-                        }
-                    }
-                },
-                enabled = referenceBitmap != null && !isScanning,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(54.dp),
-                shape = RoundedCornerShape(16.dp),
-                colors = ButtonDefaults.buttonColors(
-                    containerColor = FolioAccent,
-                    disabledContainerColor = Color(0xFFD8C7BF)
-                )
-            ) {
-                if (isScanning) {
-                    CircularProgressIndicator(
-                        modifier = Modifier.size(19.dp),
-                        color = Color.White,
-                        strokeWidth = 2.dp
-                    )
-                    Spacer(modifier = Modifier.width(10.dp))
-                    Text("Searching your gallery…")
-                } else {
+                Column {
                     Text(
-                        text = "Find matching photos  →",
-                        fontSize = 15.sp,
-                        fontWeight = FontWeight.SemiBold
+                        text = "FACE FOLIO",
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        letterSpacing = 2.sp,
+                        color = BurnishedCopper
+                    )
+                    Text(
+                        text = "Daylight Archive",
+                        fontFamily = FontFamily.Serif,
+                        fontSize = 28.sp,
+                        fontWeight = FontWeight.Medium,
+                        color = ForestInk
+                    )
+                }
+
+                Surface(
+                    color = SagePaper,
+                    shape = CircleShape,
+                    border = BorderStroke(1.dp, HairlineSage)
+                ) {
+                    Text(
+                        text = "OFFLINE",
+                        fontSize = 10.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        letterSpacing = 1.2.sp,
+                        color = ForestInk,
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
                     )
                 }
             }
 
-            errorMessage?.let {
-                Spacer(modifier = Modifier.height(12.dp))
-                Text(
-                    text = it,
-                    color = if (scanFinished) FolioMuted else Color(0xFFAA4740),
-                    fontSize = 13.sp,
-                    lineHeight = 19.sp
-                )
-            }
+            Spacer(modifier = Modifier.height(16.dp))
 
-            if (isScanning) {
-                Spacer(modifier = Modifier.height(14.dp))
-                Text(
-                    text = "Analyzing photos on this device. This may take a little while.",
-                    color = FolioMuted,
-                    fontSize = 12.sp
-                )
-            }
-
-            if (scanFinished && matches.isNotEmpty()) {
-                Spacer(modifier = Modifier.height(24.dp))
-
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = "Your discoveries",
-                            fontSize = 21.sp,
-                            fontWeight = FontWeight.Bold,
-                            color = FolioInk
-                        )
-                        Text(
-                            text = "${matches.size} matching photos found",
-                            fontSize = 12.sp,
-                            color = FolioMuted
-                        )
-                    }
-
-                    Surface(
-                        color = FolioGreenSoft,
-                        shape = RoundedCornerShape(30.dp)
+            Surface(
+                modifier = Modifier.fillMaxWidth(),
+                color = SagePaper,
+                shape = RoundedCornerShape(16.dp),
+                border = BorderStroke(1.dp, HairlineSage)
+            ) {
+                Column(modifier = Modifier.padding(16.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
                     ) {
                         Text(
-                            text = "COMPLETE",
-                            modifier = Modifier.padding(
-                                horizontal = 12.dp,
-                                vertical = 7.dp
-                            ),
-                            fontSize = 10.sp,
-                            fontWeight = FontWeight.Bold,
-                            color = FolioGreen
+                            text = statusText,
+                            fontSize = 13.sp,
+                            color = ForestInk,
+                            modifier = Modifier.weight(1f)
+                        )
+                        if (matchedUris.isNotEmpty()) {
+                            Spacer(modifier = Modifier.width(10.dp))
+                            Surface(
+                                color = SoftCard,
+                                shape = RoundedCornerShape(10.dp),
+                                border = BorderStroke(1.dp, HairlineSage)
+                            ) {
+                                Text(
+                                    text = "${matchedUris.size}",
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = BurnishedCopper,
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+                                )
+                            }
+                        }
+                    }
+
+                    if (isScanning) {
+                        Spacer(modifier = Modifier.height(12.dp))
+                        LinearProgressIndicator(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(4.dp)
+                                .clip(CircleShape),
+                            color = BurnishedCopper,
+                            trackColor = HairlineSage
                         )
                     }
                 }
+            }
+            Spacer(modifier = Modifier.height(16.dp))
 
-                Spacer(modifier = Modifier.height(14.dp))
-
+            if (matchedUris.isEmpty()) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .weight(1f),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Surface(
+                        color = SoftCard,
+                        shape = RoundedCornerShape(22.dp),
+                        border = BorderStroke(1.dp, HairlineSage),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(horizontal = 24.dp, vertical = 34.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally
+                        ) {
+                            Text(
+                                text = "Private On-Device Index",
+                                fontFamily = FontFamily.Serif,
+                                fontSize = 20.sp,
+                                fontWeight = FontWeight.Medium,
+                                color = ForestInk,
+                                textAlign = TextAlign.Center
+                            )
+                            Spacer(modifier = Modifier.height(8.dp))
+                            Text(
+                                text = "Photos stay untouched in their original folders. Matches open directly inside Face Folio.",
+                                fontSize = 13.sp,
+                                lineHeight = 19.sp,
+                                color = MossMuted,
+                                textAlign = TextAlign.Center
+                            )
+                        }
+                    }
+                }
+            } else {
                 LazyVerticalGrid(
                     columns = GridCells.Fixed(3),
-                    modifier = Modifier.fillMaxSize(),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .weight(1f),
+                    contentPadding = PaddingValues(bottom = 16.dp),
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                     verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    items(matches) { uri ->
-                        AsyncImage(
-                            model = uri,
-                            contentDescription = "Matching photo",
+                    items(matchedUris, key = { it.toString() }) { uri ->
+                        Surface(
+                            shape = RoundedCornerShape(12.dp),
+                            border = BorderStroke(1.dp, HairlineSage),
+                            color = SagePaper,
                             modifier = Modifier
-                                .fillMaxWidth()
                                 .aspectRatio(1f)
-                                .clip(RoundedCornerShape(12.dp))
-                                .clickable { selectedImage = uri },
-                            contentScale = ContentScale.Crop
-                        )
+                                .clickable { selectedUri = uri }
+                        ) {
+                            AsyncImage(
+                                model = uri,
+                                contentDescription = "Matched archive photo",
+                                contentScale = ContentScale.Crop,
+                                modifier = Modifier.fillMaxSize()
+                            )
+                        }
                     }
                 }
-            } else if (!scanFinished) {
-                Spacer(modifier = Modifier.height(22.dp))
-                EmptyState()
             }
         }
     }
 
-    selectedImage?.let { uri ->
-        ImageViewer(
-            uri = uri,
-            onClose = { selectedImage = null },
-            onShare = {
-                try {
-                    val intent = Intent(Intent.ACTION_SEND).apply {
-                        type = "image/*"
-                        putExtra(Intent.EXTRA_STREAM, uri)
-                        addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                    }
-                    context.startActivity(
-                        Intent.createChooser(intent, "Share photo")
-                    )
-                } catch (_: Exception) {
-                    errorMessage = "Unable to share this photo."
-                }
-            }
-        )
-    }
-}
-
-@Composable
-private fun Header() {
-    Row(
-        modifier = Modifier.fillMaxWidth(),
-        verticalAlignment = Alignment.CenterVertically
-    ) {
-        Surface(
-            modifier = Modifier.size(42.dp),
-            shape = RoundedCornerShape(14.dp),
-            color = FolioAccent
-        ) {
-            Box(contentAlignment = Alignment.Center) {
-                Text(
-                    text = "F",
-                    color = Color.White,
-                    fontSize = 23.sp,
-                    fontWeight = FontWeight.Bold
-                )
-            }
-        }
-
-        Spacer(modifier = Modifier.width(11.dp))
-
-        Column(modifier = Modifier.weight(1f)) {
-            Text(
-                text = "FACE FOLIO",
-                fontSize = 15.sp,
-                fontWeight = FontWeight.ExtraBold,
-                letterSpacing = 1.5.sp,
-                color = FolioInk
-            )
-            Text(
-                text = "PERSONAL PHOTO FINDER",
-                fontSize = 9.sp,
-                letterSpacing = 1.1.sp,
-                color = FolioMuted
-            )
-        }
-
-        Surface(
-            shape = CircleShape,
-            color = FolioGreenSoft
-        ) {
-            Row(
-                modifier = Modifier.padding(
-                    horizontal = 10.dp,
-                    vertical = 7.dp
-                ),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Box(
-                    modifier = Modifier
-                        .size(6.dp)
-                        .background(FolioGreen, CircleShape)
-                )
-                Spacer(modifier = Modifier.width(6.dp))
-                Text(
-                    text = "READY",
-                    color = FolioGreen,
-                    fontSize = 9.sp,
-                    fontWeight = FontWeight.Bold
-                )
-            }
-        }
-    }
-}
-
-@Composable
-private fun ReferenceCard(
-    bitmap: android.graphics.Bitmap?,
-    onCameraClick: () -> Unit,
-    onClear: () -> Unit
-) {
-    Card(
-        modifier = Modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(22.dp),
-        colors = CardDefaults.cardColors(
-            containerColor = FolioWhite
-        ),
-        elevation = CardDefaults.cardElevation(1.dp)
-    ) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(16.dp),
-            verticalAlignment = Alignment.CenterVertically
+    val activeUri = selectedUri
+    if (activeUri != null) {
+        Dialog(
+            onDismissRequest = { selectedUri = null },
+            properties = DialogProperties(usePlatformDefaultWidth = false)
         ) {
             Box(
                 modifier = Modifier
-                    .size(88.dp)
-                    .clip(RoundedCornerShape(16.dp))
-                    .background(FolioAccentSoft),
-                contentAlignment = Alignment.Center
+                    .fillMaxSize()
+                    .background(PorcelainCanvas)
+                    .statusBarsPadding()
+                    .navigationBarsPadding()
+                    .padding(16.dp)
             ) {
-                if (bitmap != null) {
-                    androidx.compose.foundation.Image(
-                        bitmap = bitmap.asImageBitmap(),
-                        contentDescription = "Reference face",
-                        modifier = Modifier.fillMaxSize(),
-                        contentScale = ContentScale.Crop
-                    )
-                } else {
-                    Text(
-                        text = "＋",
-                        color = FolioAccent,
-                        fontSize = 34.sp
+                Surface(
+                    shape = RoundedCornerShape(18.dp),
+                    border = BorderStroke(1.dp, HairlineSage),
+                    color = SoftCard,
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(bottom = 72.dp)
+                ) {
+                    AsyncImage(
+                        model = activeUri,
+                        contentDescription = "Full photo preview",
+                        contentScale = ContentScale.Fit,
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .padding(8.dp)
                     )
                 }
+
+                Row(
+                    modifier = Modifier
+                        .align(Alignment.BottomCenter)
+                        .fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    OutlinedButton(
+                        onClick = { selectedUri = null },
+                        shape = RoundedCornerShape(14.dp),
+                        border = BorderStroke(1.dp, ForestInk),
+                        colors = ButtonDefaults.outlinedButtonColors(contentColor = ForestInk),
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(50.dp)
+                    ) {
+                        Text(text = "CLOSE", fontWeight = FontWeight.SemiBold)
+                    }
+
+                    Button(
+                        onClick = {
+                            val shareIntent = Intent(Intent.ACTION_SEND).apply {
+                                type = "image/*"
+                                putExtra(Intent.EXTRA_STREAM, activeUri)
+                                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                            }
+                            context.startActivity(
+                                Intent.createChooser(shareIntent, "Share photo")
+                            )
+                        },
+                        shape = RoundedCornerShape(14.dp),
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = BurnishedCopper,
+                            contentColor = Color.White
+                        ),
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(50.dp)
+                    ) {
+                        Text(text = "SHARE", fontWeight = FontWeight.SemiBold)
+                    }
+                }
             }
-
-            Spacer(modifier = Modifier.width(15.dp))
-
-            Column(modifier = Modifier.weight(1f)) {
-                Text(
-                    text = if (bitmap == null) "Choose a face" else "Reference photo ready",
-                    color = FolioInk,
-                    fontSize = 15.sp,
-                    fontWeight = FontWeight.Bold
-                )
-
-                Spacer(modifier = Modifier.height(5.dp))
-
-                Text(
-                    text = if (bitmap == null)
-                        "Take a clear photo of the person you want to find."
-                    else
-                        "This photo will be used to search your gallery.",
-                    color = FolioMuted,
-                    fontSize = 12
+        }
+    }
+}
