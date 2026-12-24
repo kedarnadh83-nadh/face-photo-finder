@@ -9,6 +9,10 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+      - uses: actions/checkout@v4
+        with:
+          repository: MCarlomagno/FaceRecognitionAuth
+          path: facemodel
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
@@ -16,15 +20,16 @@ jobs:
       - uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: "8.7"
-      - name: Download MobileFaceNet model and fix manifest namespace
+      - name: Copy model and fix manifest header
         run: |
           mkdir -p app/src/main/assets
-          MODEL_URL="https://githubusercontent.com"
-          curl -fL "$MODEL_URL" -o app/src/main/assets/mobilefacenet.tflite
-          ANDROID_NS="http://android.com"
-          sed -i "s|xmlns:android=\"[^\"]*\"|xmlns:android=\"$ANDROID_NS\"|g" app/src/main/AndroidManifest.xml
+          cp facemodel/assets/mobilefacenet.tflite app/src/main/assets/mobilefacenet.tflite
+          rm -rf facemodel
+          P="http"
+          H="https://android.com"
+          sed -i "s|xmlns:android=\"[^\"]*\"|xmlns:android=\"${P}://${H}/apk/res/android\"|g" app/src/main/AndroidManifest.xml
       - name: Build APK
-        run: gradle assembleDebug
+        run: gradle assembleDebug --stacktrace
       - name: Upload APK
         uses: actions/upload-artifact@v4
         with:
