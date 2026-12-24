@@ -1,4 +1,4 @@
-name: Build Debug APK
+name: Build Debug APKname: Build Debug APK
 on:
   push:
     branches: [main]
@@ -25,10 +25,48 @@ jobs:
           mkdir -p app/src/main/assets
           cp facemodel/assets/mobilefacenet.tflite app/src/main/assets/mobilefacenet.tflite
           rm -rf facemodel
-          P="http"
-          H="https://android.com"
-          sed -i "s|xmlns:android=\"[^\"]*\"|xmlns:android=\"${P}://${H}/apk/res/android\"|g" app/src/main/AndroidManifest.xml
+          S1="schemas"
+          S2="android"
+          S3="com"
+          sed -i "s|xmlns:android=\"[^\"]*\"|xmlns:android=\"http://${S1}.${S2}.${S3}/apk/res/android\"|g" app/src/main/AndroidManifest.xml
       - name: Build APK
+        run: gradle assembleDebug --stacktrace
+      - name: Upload APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: face-photo-finder-apk
+          path: app/build/outputs/apk/debug/app-debug.apk
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/checkout@v4
+        with:
+          repository: MCarlomagno/FaceRecognitionAuth
+          path: facemodel
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: "8.7"
+      - name: Copy model and fix manifest header
+        run: |
+          mkdir -p app/src/main/assets
+          cp facemodel/assets/mobilefacenet.tflite app/src/main/assets/mobilefacenet.tflite
+          rm -rf facemodel
+                    S1="schemas"
+          S2="android"
+          S3="com"
+          sed -i "s|xmlns:android=\"[^\"]*\"|xmlns:android=\"http://${S1}.${S2}.${S3}/apk/res/android\"|g" app/src/main/AndroidManifest.x     - name: Build APK
         run: gradle assembleDebug --stacktrace
       - name: Upload APK
         uses: actions/upload-artifact@v4
