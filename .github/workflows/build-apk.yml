@@ -19,8 +19,10 @@ jobs:
       - name: Download MobileFaceNet model and fix manifest namespace
         run: |
           mkdir -p app/src/main/assets
-          curl -fL "https://githubusercontent.com" -o app/src/main/assets/mobilefacenet.tflite
-          sed -i 's|xmlns:android="http://android.com"|xmlns:android="http://android.com"|g' app/src/main/AndroidManifest.xml
+          MODEL_URL="https://githubusercontent.com"
+          curl -fL "$MODEL_URL" -o app/src/main/assets/mobilefacenet.tflite
+          ANDROID_NS="http://android.com"
+          sed -i "s|xmlns:android=\"[^\"]*\"|xmlns:android=\"$ANDROID_NS\"|g" app/src/main/AndroidManifest.xml
       - name: Build APK
         run: gradle assembleDebug
       - name: Upload APK
