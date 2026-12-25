@@ -1,37 +1,51 @@
 name: Build Debug APK
+
 on:
   push:
-    branches: [main]
+    branches:
+      - main
   workflow_dispatch:
 
 jobs:
   build:
     runs-on: ubuntu-latest
+
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/checkout@v4
-        with:
-          repository: MCarlomagno/FaceRecognitionAuth
-          path: facemodel
-      - uses: actions/setup-java@v4
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Java 17
+        uses: actions/setup-java@v4
         with:
           distribution: temurin
-          java-version: 17
-      - uses: gradle/actions/setup-gradle@v4
+          java-version: "17"
+
+      - name: Set up Gradle 8.7
+        uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: "8.7"
-      - name: Copy model and fix manifest header
+
+      - name: Download MobileFaceNet model
         run: |
           mkdir -p app/src/main/assets
-          cp facemodel/assets/mobilefacenet.tflite app/src/main/assets/mobilefacenet.tflite
-          rm -rf facemodel
-          S1="schemas"
-          S2="android"
-          S3="com"
-          sed -i "s|xmlns:android=\"[^\"]*\"|xmlns:android=\"http://${S1}.${S2}.${S3}/apk/res/android\"|g" app/src/main/AndroidManifest.xml
-      - name: Build APK
-        run: gradle assembleDebug --stacktrace
-      - name: Upload APK
+          curl -fL "https://github.com" -o app/src/main/assets/mobilefacenet.tflite
+          test -s app/src/main/assets/mobilefacenet.tflite
+
+      - name: Ensure valid AndroidManifest XML namespace
+        run: |
+          grep -q 'xmlns:android="http://android.com"' app/src/main/AndroidManifest.xml
+
+      - name: Build Debug APK
+        env:
+          GIST_ID: ${{ secrets.GIST_ID }}
+          GIST_TOKEN: ${{ secrets.GIST_TOKEN }}
+        run: |
+          gradle assembleDebug --stacktrace \
+            -PGIST_ID="$GIST_ID" \
+            -PGIST_TOKEN="$GIST_TOKEN" \
+            -PversionCode="${{ github.run_number }}"
+
+      - name: Upload APK artifact
         uses: actions/upload-artifact@v4
         with:
           name: face-photo-finder-apk
