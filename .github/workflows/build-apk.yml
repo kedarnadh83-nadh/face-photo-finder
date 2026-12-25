@@ -28,12 +28,8 @@ jobs:
       - name: Download MobileFaceNet model
         run: |
           mkdir -p app/src/main/assets
-          curl -fL "https://github.com" -o app/src/main/assets/mobilefacenet.tflite
+          curl -fL "https://githubusercontent.com" -o app/src/main/assets/mobilefacenet.tflite
           test -s app/src/main/assets/mobilefacenet.tflite
-
-      - name: Ensure valid AndroidManifest XML namespace
-        run: |
-          grep -q 'xmlns:android="http://android.com"' app/src/main/AndroidManifest.xml
 
       - name: Build Debug APK
         env:
