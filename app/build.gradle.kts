@@ -3,6 +3,9 @@ plugins {
     id("org.jetbrains.kotlin.android")
 }
 
+val gistId: String = (project.findProperty("GIST_ID") as String?) ?: ""
+val gistToken: String = (project.findProperty("GIST_TOKEN") as String?) ?: ""
+
 android {
     namespace = "com.example.facefinder"
     compileSdk = 34
@@ -11,23 +14,31 @@ android {
         applicationId = "com.example.facefinder"
         minSdk = 24
         targetSdk = 34
-        versionCode = 1
+        versionCode = (project.findProperty("versionCode") as String?)?.toIntOrNull() ?: 1
         versionName = "1.0"
+
+        buildConfigField("String", "GIST_ID", "\"$gistId\"")
+        buildConfigField("String", "GIST_TOKEN", "\"$gistToken\"")
     }
 
     buildFeatures {
         compose = true
+        buildConfig = true
     }
+
     composeOptions {
         kotlinCompilerExtensionVersion = "1.5.14"
     }
+
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17
     }
+
     kotlinOptions {
         jvmTarget = "17"
     }
+
     androidResources {
         noCompress += "tflite"
     }
