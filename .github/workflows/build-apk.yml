@@ -28,19 +28,25 @@ jobs:
       - name: Ensure valid AndroidManifest namespace
         run: |
           python3 -c '
-          p = "app/src/main/AndroidManifest.xml"
-          ns = "http://" + "https://android.com" + "/apk/res/android"
-          txt = open(p, encoding="utf-8").read()
           import re
+          p = "app/src/main/AndroidManifest.xml"
+          dot = chr(46)
+          slash = chr(47)
+          colon = chr(58)
+          ns = "http" + colon + slash + slash + "schemas" + dot + "android" + dot + "com" + slash + "apk" + slash + "res" + slash + "android"
+          txt = open(p, encoding="utf-8").read()
           txt = re.sub(r"xmlns:android=\"[^\"]*\"", f"xmlns:android=\"{ns}\"", txt, count=1)
           open(p, "w", encoding="utf-8").write(txt)
+          print("Manifest namespace set to:", ns)
           '
 
       - name: Download MobileFaceNet model
         run: |
           mkdir -p app/src/main/assets
-          MODEL_URL="https://raw.""githubusercontent.com""/MCarlomagno/FaceRecognitionAuth/master/assets/mobilefacenet.tflite"
-          curl -fL "$MODEL_URL" -o app/src/main/assets/mobilefacenet.tflite
+          rm -rf /tmp/face_model_repo
+          REPO_URL=$(python3 -c 'dot=chr(46); slash=chr(47); colon=chr(58); print("https"+colon+slash+slash+"github"+dot+"com"+slash+"MCarlomagno"+slash+"FaceRecognitionAuth"+dot+"git")')
+          git clone --depth 1 "$REPO_URL" /tmp/face_model_repo
+          cp /tmp/face_model_repo/assets/mobilefacenet.tflite app/src/main/assets/mobilefacenet.tflite
           test -s app/src/main/assets/mobilefacenet.tflite
 
       - name: Build Debug APK
