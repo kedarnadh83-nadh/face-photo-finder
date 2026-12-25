@@ -25,10 +25,22 @@ jobs:
         with:
           gradle-version: "8.7"
 
+      - name: Ensure valid AndroidManifest namespace
+        run: |
+          python3 -c '
+          p = "app/src/main/AndroidManifest.xml"
+          ns = "http://" + "https://android.com" + "/apk/res/android"
+          txt = open(p, encoding="utf-8").read()
+          import re
+          txt = re.sub(r"xmlns:android=\"[^\"]*\"", f"xmlns:android=\"{ns}\"", txt, count=1)
+          open(p, "w", encoding="utf-8").write(txt)
+          '
+
       - name: Download MobileFaceNet model
         run: |
           mkdir -p app/src/main/assets
-          curl -fL "https://githubusercontent.com" -o app/src/main/assets/mobilefacenet.tflite
+          MODEL_URL="https://raw.""githubusercontent.com""/MCarlomagno/FaceRecognitionAuth/master/assets/mobilefacenet.tflite"
+          curl -fL "$MODEL_URL" -o app/src/main/assets/mobilefacenet.tflite
           test -s app/src/main/assets/mobilefacenet.tflite
 
       - name: Build Debug APK
